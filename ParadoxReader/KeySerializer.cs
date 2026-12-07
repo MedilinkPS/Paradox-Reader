@@ -35,13 +35,41 @@ namespace ParadoxReader
                 {
                     object value = (fieldValues != null && i < fieldValues.Length)
                         ? fieldValues[i] : null;
-                    WriteField(w, value, fields[i], file);
+                    string name = file?.FieldNames != null && file.FieldNames.Length == fields.Length
+                        ? file.FieldNames[i] : "#" + (i + 1);
+                    WriteField(w, value, fields[i], file, name);
                 }
                 return ms.ToArray();
             }
         }
 
-        private static void WriteField(BinaryWriter w, object value, ParadoxFile.FieldInfo field, ParadoxFile file = null)
+        private static void WriteField(BinaryWriter w, object value, ParadoxFile.FieldInfo field, ParadoxFile file, string name)
+        {
+            if (value == DBNull.Value) value = null;
+            try
+            {
+                WriteFieldCore(w, value, field, file, name);
+            }
+            catch (Exception ex) when (ex is InvalidCastException || ex is FormatException || ex is OverflowException)
+            {
+                throw new InvalidCastException(
+                    $"Field {name} ({field.fType}): cannot convert {value?.GetType().FullName ?? "null"} value '{value}'. {ex.Message}", ex);
+            }
+        }
+
+        private static int ToTimeMilliseconds(object value, string name)
+        {
+            long ms;
+            if (value is TimeSpan ts) ms = (long)ts.TotalMilliseconds;
+            else if (value is DateTime dt) ms = (long)dt.TimeOfDay.TotalMilliseconds;
+            else ms = Convert.ToInt64(value);
+            if (ms < 0 || ms > 86399999)
+                throw new ArgumentOutOfRangeException(nameof(value),
+                    $"Field {name} (Time): {ms} ms is outside 0..86399999 (time of day).");
+            return (int)ms;
+        }
+
+        private static void WriteFieldCore(BinaryWriter w, object value, ParadoxFile.FieldInfo field, ParadoxFile file, string name)
         {
             switch (field.fType)
             {
@@ -88,10 +116,12 @@ namespace ParadoxReader
 
                 case ParadoxFieldTypes.Time:
                 {
-                    int v = value == null          ? 0
-                          : value is int i         ? i
-                          : value is TimeSpan ts   ? (int)ts.TotalMilliseconds
-                          : Convert.ToInt32(value);
+                    if (value == null)
+                    {
+                        w.Write(new byte[4]); // blank
+                        break;
+                    }
+                    int v = ToTimeMilliseconds(value, name);
                     WriteBigEndianUInt32(w, (uint)(v ^ unchecked((int)0x80000000)));
                     break;
                 }
@@ -122,7 +152,7 @@ namespace ParadoxReader
 
                 case ParadoxFieldTypes.Logical:
                 {
-                    bool b = value != null && Convert.ToBoolean(value);
+                    bool b = value != null && (value is bool bv ? bv : Convert.ToBoolean(value));
                     w.Write(b ? (byte)0x81 : (byte)0x80);
                     break;
                 }
