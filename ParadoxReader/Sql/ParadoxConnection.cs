@@ -53,8 +53,17 @@ namespace ParadoxReader.Sql
         public void Open()
         {
             Executor = new ParadoxSqlExecutor(ConnectionString);
+            if (TableCacheBudgetBytes.HasValue)
+                Executor.TableCacheBudgetBytes = TableCacheBudgetBytes.Value;
             State = ConnectionState.Open;
         }
+
+        /// <summary>
+        /// Optional override for the per-connection in-memory table cache used
+        /// to accelerate JOIN/aggregate queries (estimated bytes; 0 disables).
+        /// Null uses a default derived from available memory. Applied on Open.
+        /// </summary>
+        public long? TableCacheBudgetBytes { get; set; }
 
         public void Dispose() => Close();
     }

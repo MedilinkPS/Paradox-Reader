@@ -19,7 +19,8 @@ namespace ParadoxReader.Sql
         {
             "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
             "DELETE", "AND", "OR", "NOT", "NULL", "TRUE", "FALSE", "AS",
-            "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "ON"
+            "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "ON", "GROUP", "BY",
+            "HAVING", "ORDER", "ASC", "DESC", "DISTINCT", "IS"
         };
 
         private readonly string text;
@@ -94,6 +95,16 @@ namespace ParadoxReader.Sql
                 case ';':
                     pos++;
                     return new SqlToken { Type = SqlTokenType.Semicolon, Text = ";", Position = start };
+                case '+':
+                case '-':
+                case '/':
+                case '%':
+                    pos++;
+                    return new SqlToken { Type = SqlTokenType.Operator, Text = c.ToString(), Position = start };
+                case '|':
+                    pos++;
+                    if (Current == '|') { pos++; return new SqlToken { Type = SqlTokenType.Operator, Text = "||", Position = start }; }
+                    throw new SqlParseException($"Unexpected character '|' at position {start}");
                 case '=':
                     pos++;
                     return new SqlToken { Type = SqlTokenType.Operator, Text = "=", Position = start };

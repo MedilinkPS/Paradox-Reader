@@ -7,17 +7,17 @@ using System.Linq;
 namespace ParadoxReader.Sql
 {
     /// <summary>
-    /// Executes parsed <see cref="SqlStatement"/> trees against a
-    /// <see cref="ParadoxTableFile"/>. Scope is intentionally limited to
-    /// single-table SELECT/INSERT/UPDATE/DELETE (see <see cref="SqlParser"/>
-    /// grammar remarks) - no joins, aggregates, GROUP BY, or ORDER BY.
+    /// Executes parsed <see cref="SqlStatement"/> trees against
+    /// <see cref="ParadoxTableFile"/>s: SELECT (with INNER/LEFT JOINs,
+    /// expressions, aggregates, GROUP BY, HAVING, DISTINCT and ORDER BY) plus
+    /// single-table INSERT/UPDATE/DELETE.
     ///
     /// Table paths in FROM/INTO/UPDATE/DELETE FROM are resolved relative to
     /// an optional <see cref="BaseDirectory"/> (bare table names, e.g.
     /// "testtab" or "testtab.db") or used as-is when they already look like
     /// a full/relative path.
     /// </summary>
-    internal sealed class ParadoxSqlExecutor : IDisposable
+    internal sealed partial class ParadoxSqlExecutor : IDisposable
     {
         /// <summary>
         /// Base directory used to resolve bare table names (no directory
@@ -43,6 +43,7 @@ namespace ParadoxReader.Sql
             foreach (var t in openTables.Values)
                 t.Dispose();
             openTables.Clear();
+            tableCache.Clear();
         }
 
         /// <summary>
@@ -137,6 +138,9 @@ namespace ParadoxReader.Sql
 
         private IDataReader ExecuteSelect(SelectStatement stmt, IDictionary<string, object> parameters)
         {
+            if (!stmt.IsSimpleProjection)
+                return ExecuteGeneralSelect(stmt, parameters);
+
             if (stmt.Joins == null || stmt.Joins.Count == 0)
                 return ExecuteSingleTableSelect(stmt, parameters);
 
@@ -170,42 +174,9 @@ namespace ParadoxReader.Sql
         /// </summary>
         private IDataReader ExecuteJoinedSelect(SelectStatement stmt, IDictionary<string, object> parameters)
         {
-            // aliasToTableIndex maps each FROM/JOIN alias (or bare table path,
-            // if unaliased) to its position in `tables`/`rows`.
             var tables = new List<ParadoxFile>();
             var aliasToTableIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
-            var baseTable = ResolveTable(stmt.Table);
-            tables.Add(baseTable);
-            RegisterAlias(aliasToTableIndex, stmt.Table, 0);
-
-            // rows accumulates the joined result set as we process each JOIN
-            // clause in order; each element is one row across all tables
-            // processed so far, with null entries for the unmatched side of a
-            // LEFT JOIN.
-            IEnumerable<ParadoxRecord[]> rows = baseTable.Enumerate().Select(r => new[] { r });
-
-            for (int j = 0; j < stmt.Joins.Count; j++)
-            {
-                var join = stmt.Joins[j];
-                var joinTable = ResolveTable(join.Table);
-                int joinTableIndex = tables.Count;
-                tables.Add(joinTable);
-                RegisterAlias(aliasToTableIndex, join.Table, joinTableIndex);
-
-                var conditions = join.Conditions
-                    .Select(c => ResolveJoinEquality(c, aliasToTableIndex, tables))
-                    .ToList();
-
-                var allJoinRows = joinTable.Enumerate().ToList(); // materialized once per JOIN clause for the nested-loop scan
-                rows = JoinRows(rows, allJoinRows, conditions, join.Type, joinTableIndex);
-            }
-
-            if (stmt.Where != null)
-            {
-                var predicate = JoinWhereTranslator.ToPredicate(stmt.Where, aliasToTableIndex, tables, parameters);
-                rows = rows.Where(predicate);
-            }
+            var rows = BuildJoinedRows(stmt, parameters, tables, aliasToTableIndex);
 
             var tablesArray = tables.ToArray();
             List<(int tableIndex, int fieldIndex, string name)> projection = BuildJoinProjection(stmt, aliasToTableIndex, tablesArray);
@@ -217,6 +188,52 @@ namespace ParadoxReader.Sql
                 projection.Select(p => p.fieldIndex).ToArray(),
                 projection.Select(p => p.name).ToArray());
         }
+
+        /// <summary>
+        /// Builds the FROM/JOIN row set (one record per table, null for an
+        /// unmatched LEFT JOIN side) and applies the WHERE clause.
+        /// </summary>
+        private IEnumerable<ParadoxRecord[]> BuildJoinedRows(SelectStatement stmt, IDictionary<string, object> parameters,
+            List<ParadoxFile> tables, Dictionary<string, int> aliasToTableIndex)
+        {
+            // aliasToTableIndex maps each FROM/JOIN alias (or bare table path,
+            // if unaliased) to its position in `tables`/`rows`.
+            var baseTable = ResolveTable(stmt.Table);
+            tables.Add(baseTable);
+            RegisterAlias(aliasToTableIndex, stmt.Table, 0);
+
+            // rows accumulates the joined result set as we process each JOIN
+            // clause in order; each element is one row across all tables
+            // processed so far, with null entries for the unmatched side of a
+            // LEFT JOIN.
+            IEnumerable<ParadoxRecord[]> rows = ScanTable(baseTable).Select(r => new[] { r });
+
+            for (int j = 0; stmt.Joins != null && j < stmt.Joins.Count; j++)
+            {
+                var join = stmt.Joins[j];
+                var joinTable = ResolveTable(join.Table);
+                int joinTableIndex = tables.Count;
+                tables.Add(joinTable);
+                RegisterAlias(aliasToTableIndex, join.Table, joinTableIndex);
+
+                var conditions = join.Conditions
+                    .Select(c => ResolveJoinEquality(c, aliasToTableIndex, tables))
+                    .ToList();
+
+                var joinScan = ScanTable(joinTable);
+                var allJoinRows = joinScan as List<ParadoxRecord> ?? joinScan.ToList(); // materialized once per JOIN clause (cached across statements when memory allows)
+                rows = JoinRows(rows, allJoinRows, conditions, join.Type, joinTableIndex);
+            }
+
+            if (stmt.Where != null)
+            {
+                var predicate = JoinWhereTranslator.ToPredicate(stmt.Where, aliasToTableIndex, tables, parameters);
+                rows = rows.Where(predicate);
+            }
+
+            return rows;
+        }
+
 
         private static void RegisterAlias(Dictionary<string, int> aliasToTableIndex, TableRef tableRef, int tableIndex)
         {
@@ -253,62 +270,85 @@ namespace ParadoxReader.Sql
         }
 
         /// <summary>
-        /// Nested-loop equality join: for each accumulated left-hand row, finds
-        /// all matching right-hand records (comparing every condition's field
-        /// pair for equality) and yields one combined row per match. For a
-        /// LEFT JOIN, a left-hand row with no matches yields a single row with
-        /// a null right-hand slot.
+        /// Hash equality join: builds a hash table over the newly-joined
+        /// table's ON-clause key fields once, then probes it for each
+        /// accumulated left-hand row, yielding one combined row per match. For
+        /// a LEFT JOIN, a left-hand row with no matches yields a single row
+        /// with a null right-hand slot. NULL keys never match (SQL semantics).
         /// </summary>
         private static IEnumerable<ParadoxRecord[]> JoinRows(IEnumerable<ParadoxRecord[]> leftRows,
             List<ParadoxRecord> rightTableRows,
             List<((int tableIndex, int fieldIndex) Left, (int tableIndex, int fieldIndex) Right)> conditions,
             JoinType joinType, int joinTableIndex)
         {
+            // Split each condition into (field on the joined table, field on an
+            // already-accumulated table), regardless of ON clause ordering.
+            var rightFields = new int[conditions.Count];
+            var leftRefs = new (int tableIndex, int fieldIndex)[conditions.Count];
+            for (int i = 0; i < conditions.Count; i++)
+            {
+                var cond = conditions[i];
+                if (cond.Left.tableIndex == joinTableIndex && cond.Right.tableIndex != joinTableIndex)
+                {
+                    rightFields[i] = cond.Left.fieldIndex;
+                    leftRefs[i] = cond.Right;
+                }
+                else if (cond.Right.tableIndex == joinTableIndex && cond.Left.tableIndex != joinTableIndex)
+                {
+                    rightFields[i] = cond.Right.fieldIndex;
+                    leftRefs[i] = cond.Left;
+                }
+                else
+                {
+                    throw new SqlExecutionException("JOIN ON condition must compare the joined table with a previously listed table.");
+                }
+            }
+
+            var hash = new Dictionary<SqlValueKey, List<ParadoxRecord>>();
+            foreach (var rightRec in rightTableRows)
+            {
+                var keyValues = new object[rightFields.Length];
+                bool hasNull = false;
+                for (int i = 0; i < rightFields.Length; i++)
+                {
+                    keyValues[i] = rightRec.DataValues[rightFields[i]];
+                    if (keyValues[i] == null) { hasNull = true; break; }
+                }
+                if (hasNull) continue;
+
+                var key = SqlValueKey.ForJoin(keyValues);
+                if (!hash.TryGetValue(key, out var bucket))
+                {
+                    bucket = new List<ParadoxRecord>(1);
+                    hash[key] = bucket;
+                }
+                bucket.Add(rightRec);
+            }
+
             foreach (var leftRow in leftRows)
             {
-                bool matched = false;
-                foreach (var rightRec in rightTableRows)
+                List<ParadoxRecord> matches = null;
+                var probe = new object[leftRefs.Length];
+                bool hasNull = false;
+                for (int i = 0; i < leftRefs.Length; i++)
                 {
-                    bool allMatch = true;
-                    foreach (var cond in conditions)
-                    {
-                        // Exactly one side of each condition refers to the newly-joined
-                        // table (the other refers to an already-accumulated table);
-                        // figure out which is which so this works regardless of ON clause ordering.
-                        object leftValue, rightValue;
-                        if (cond.Left.tableIndex == joinTableIndex)
-                        {
-                            leftValue = rightRec.DataValues[cond.Left.fieldIndex];
-                            rightValue = leftRow[cond.Right.tableIndex]?.DataValues[cond.Right.fieldIndex];
-                        }
-                        else if (cond.Right.tableIndex == joinTableIndex)
-                        {
-                            leftValue = rightRec.DataValues[cond.Right.fieldIndex];
-                            rightValue = leftRow[cond.Left.tableIndex]?.DataValues[cond.Left.fieldIndex];
-                        }
-                        else
-                        {
-                            throw new SqlExecutionException("JOIN ON condition must reference the joined table.");
-                        }
+                    probe[i] = leftRow[leftRefs[i].tableIndex]?.DataValues[leftRefs[i].fieldIndex];
+                    if (probe[i] == null) { hasNull = true; break; }
+                }
+                if (!hasNull)
+                    hash.TryGetValue(SqlValueKey.ForJoin(probe), out matches);
 
-                        if (leftValue == null || rightValue == null || WhereTranslator.CompareValues(leftValue, rightValue) != 0)
-                        {
-                            allMatch = false;
-                            break;
-                        }
-                    }
-
-                    if (allMatch)
+                if (matches != null)
+                {
+                    foreach (var rightRec in matches)
                     {
-                        matched = true;
                         var combined = new ParadoxRecord[joinTableIndex + 1];
                         Array.Copy(leftRow, combined, leftRow.Length);
                         combined[joinTableIndex] = rightRec;
                         yield return combined;
                     }
                 }
-
-                if (!matched && joinType == JoinType.Left)
+                else if (joinType == JoinType.Left)
                 {
                     var combined = new ParadoxRecord[joinTableIndex + 1];
                     Array.Copy(leftRow, combined, leftRow.Length);
@@ -421,6 +461,7 @@ namespace ParadoxReader.Sql
             // BDE's own behavior of silently ignoring any user-supplied AUTOINC value
             // (see BuildInsertSql remarks in ParadoxTest/MiscTests.cs).
             table.AppendRecord(fieldValues);
+            tableCache.Invalidate(table.FilePath);
             return 1;
         }
 
@@ -452,6 +493,7 @@ namespace ParadoxReader.Sql
                 table.UpdateRecord(rec, newValues);
                 count++;
             }
+            tableCache.Invalidate(table.FilePath);
             return count;
         }
 
@@ -481,6 +523,7 @@ namespace ParadoxReader.Sql
                 table.DeleteRecord(rec);
                 count++;
             }
+            tableCache.Invalidate(table.FilePath);
             return count;
         }
     }
