@@ -147,7 +147,7 @@ namespace ParadoxTest
         }
 
         /// <summary>Identical bytes for the files of the given extensions (case-insensitive). Empty when none exist.</summary>
-        private static string Same(string a, string b, string table, Func<string, bool> extFilter)
+        internal static string Same(string a, string b, string table, Func<string, bool> extFilter)
         {
             var fa = BinaryComparisonTest.FindTableFiles(a, table).Where(f => extFilter(Path.GetExtension(f).ToLowerInvariant())).ToList();
             if (fa.Count == 0) return "";
@@ -164,7 +164,7 @@ namespace ParadoxTest
 		/// Integer fields are sequential (max existing + 1), dates are random within +/-100 years of today,
 		/// AutoInc is left 0 and BLOb-type fields are null.
 		/// </summary>
-		private static object[] BuildRow(ParadoxTableFile t)
+		internal static object[] BuildRow(ParadoxTableFile t)
 		{
 			var types = t.FieldTypes;
 			var rng = new Random();
@@ -202,7 +202,7 @@ namespace ParadoxTest
 		}
 
         /// <summary>Runs an action with a timeout; returns "OK", "TIMEOUT" or the error message.</summary>
-        private static string Stage(Action action, int timeoutMs)
+        internal static string Stage(Action action, int timeoutMs)
         {
             var task = Task.Run(action);
             try
@@ -218,7 +218,7 @@ namespace ParadoxTest
             catch (AggregateException ex) { return "ERR: " + ex.InnerException?.Message; }
         }
 
-        private static string Rebuild(string dataFolder, string table, int timeoutMs, string logCopyPath)
+        internal static string Rebuild(string dataFolder, string table, int timeoutMs, string logCopyPath)
         {
             string logPath = Path.Combine(Path.GetDirectoryName(Pdxrbld.ExePath) ?? "", "Pdxrbld.LOG");
             long before = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
@@ -236,7 +236,7 @@ namespace ParadoxTest
             return clean.ToString();
         }
 
-        private static void Restore(string original, string dataFolder, string table)
+        internal static void Restore(string original, string dataFolder, string table)
         {
             Cleanup(dataFolder, table);
             for (int attempt = 1; ; attempt++)
@@ -252,7 +252,7 @@ namespace ParadoxTest
         }
 
         /// <summary>Kills leftover WriteRows/Pdxrbld processes and removes *.lck files in the data folder.</summary>
-        private static void Cleanup(string dataFolder, string table)
+        internal static void Cleanup(string dataFolder, string table)
         {
             foreach (var name in ToolProcessNames)
                 foreach (var p in Process.GetProcessesByName(name))
@@ -266,7 +266,7 @@ namespace ParadoxTest
             }
         }
 
-        private static string Fmt(object v) => v == null ? "<null>" : $"{v} ({v.GetType().Name})";
-        private static string Csv(string s) => (s ?? "").Replace("\"", "'").Replace(",", ";").Replace("\r", " ").Replace("\n", " ");
+        internal static string Fmt(object v) => v == null ? "<null>" : $"{v} ({v.GetType().Name})";
+        internal static string Csv(string s) => (s ?? "").Replace("\"", "'").Replace(",", ";").Replace("\r", " ").Replace("\n", " ");
     }
 }

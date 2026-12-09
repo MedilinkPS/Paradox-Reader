@@ -39,6 +39,41 @@ namespace ParadoxTest
                     args.Length > 4 && args[4] == "quiet");
                 return;
             }
+            if (args != null && args.Length > 3 && args[0] == "soakcompare")
+            {
+                Environment.ExitCode = AllTableAppendSoakTest.CompareLogical(args[1], args[2], args[3]);
+                return;
+            }
+            if (args != null && args.Length > 2 && args[0] == "secdump")
+            {
+                using (var t = ParadoxReader.ParadoxTableFile.OpenReadOnly(args[1]))
+                    foreach (var ix in t.SecondaryIndexes)
+                    {
+                        if (ix.FieldIndices[0].ToString() != args[2]) continue;
+                        Console.WriteLine($"== {ix.FilePath} fields={string.Join(",", ix.FieldIndices)}");
+                        foreach (var l in ix.IndexFile.DumpTree()) Console.WriteLine(l);
+                    }
+                return;
+            }
+            if (args != null && args.Length > 2 && args[0] == "soakdiag")
+            {
+                Environment.ExitCode = AllTableAppendSoakTest.Diagnose(args[1], args[2]);
+                return;
+            }
+            if (args != null && args.Length > 0 && args[0] == "alltablesoak")
+            {
+                // Usage: alltablesoak [rowsPerTable] [batchSize] [passes] [dataFolder|-] [filter|-] [maxTables]
+                int sRows = 200, sBatch = 25, sPasses = 3, sMax = int.MaxValue;
+                if (args.Length > 1) int.TryParse(args[1], out sRows);
+                if (args.Length > 2) int.TryParse(args[2], out sBatch);
+                if (args.Length > 3) int.TryParse(args[3], out sPasses);
+                if (args.Length > 6) int.TryParse(args[6], out sMax);
+                Environment.ExitCode = AllTableAppendSoakTest.Run(sRows, sBatch, sPasses,
+                    args.Length > 4 && args[4] != "-" ? args[4] : null,
+                    args.Length > 5 && args[5] != "-" ? args[5] : null,
+                    sMax);
+                return;
+            }
             if (args != null && args.Length > 0 && args[0] == "alltablewrite")
             {
                 int max = int.MaxValue;
