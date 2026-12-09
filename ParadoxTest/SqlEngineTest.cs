@@ -39,6 +39,7 @@ namespace ParadoxTest
             allOk &= TestAdoNetConnectionWrapper();
             allOk &= TestParameterizedSelectAndInsert();
             allOk &= TestGetSchemaTable();
+            allOk &= TestQueryFeatures();
 
             Console.WriteLine();
             Console.WriteLine(allOk ? "SqlEngine test PASSED." : "SqlEngine test FAILED.");
@@ -517,6 +518,67 @@ namespace ParadoxTest
                         schema.Rows.Count, idRow["IsAutoIncrement"], idRow["DataType"]);
                 }
                 return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [FAIL] Exception: {0}", ex);
+                return false;
+            }
+        }
+
+        private static bool TestQueryFeatures()
+        {
+            Console.WriteLine("=== Test: DISTINCT / GROUP BY / HAVING / ORDER BY / aggregate expressions / self-join ===");
+            try
+            {
+                var rows = new System.Collections.Generic.List<object[]>();
+                using (var table = new ParadoxTableFile(DbPath))
+                    foreach (var r in table.Enumerate()) rows.Add((object[])r.DataValues.Clone());
+
+                bool ok = true;
+                using (var executor = new ParadoxSqlExecutor())
+                {
+                    System.Data.DataTable Q(string sql)
+                    {
+                        var dt = new System.Data.DataTable();
+                        using (var rd = executor.ExecuteReader(sql)) dt.Load(rd);
+                        return dt;
+                    }
+                    void Check(string name, bool cond, object detail)
+                    {
+                        Console.WriteLine("  [{0}] {1} ({2})", cond ? "ok" : "FAIL", name, detail);
+                        ok &= cond;
+                    }
+
+                    var bools = rows.Select(r => Convert.ToBoolean(r[9])).Distinct().Count();
+                    var d = Q($"SELECT DISTINCT BOOLVAL FROM '{DbPath}'");
+                    Check("DISTINCT", d.Rows.Count == bools, d.Rows.Count);
+
+                    double expectedSum = rows.Sum(r => Convert.ToDouble(r[2]) * Convert.ToDouble(r[1]));
+                    var s = Q($"SELECT SUM(INTVAL * SECVAL) AS total, COUNT(*) FROM '{DbPath}'");
+                    Check("SUM(expr)", Math.Abs(Convert.ToDouble(s.Rows[0][0]) - expectedSum) < 1e-6
+                        && Convert.ToInt32(s.Rows[0][1]) == rows.Count, s.Rows[0][0]);
+
+                    var g = Q($"SELECT BOOLVAL, COUNT(*) AS n, MAX(SECVAL) + 1 AS m FROM '{DbPath}' GROUP BY BOOLVAL HAVING COUNT(*) >= 1 ORDER BY n DESC, BOOLVAL");
+                    Check("GROUP BY/HAVING", g.Rows.Count == bools, g.Rows.Count);
+                    bool desc = true;
+                    for (int i = 1; i < g.Rows.Count; i++)
+                        desc &= Convert.ToInt32(g.Rows[i - 1]["n"]) >= Convert.ToInt32(g.Rows[i]["n"]);
+                    Check("ORDER BY alias DESC", desc, "");
+
+                    var none = Q($"SELECT BOOLVAL, COUNT(*) FROM '{DbPath}' GROUP BY BOOLVAL HAVING COUNT(*) > 100000");
+                    Check("HAVING filters", none.Rows.Count == 0, none.Rows.Count);
+
+                    var o = Q($"SELECT SECVAL, INTVAL - SECVAL AS diff FROM '{DbPath}' WHERE SECVAL + 0 > 0 ORDER BY SECVAL DESC");
+                    var exp = rows.Where(r => Convert.ToDouble(r[1]) > 0).Select(r => Convert.ToInt32(r[1])).OrderByDescending(x => x).ToList();
+                    bool ordered = o.Rows.Count == exp.Count;
+                    for (int i = 0; ordered && i < exp.Count; i++) ordered = Convert.ToInt32(o.Rows[i][0]) == exp[i];
+                    Check("ORDER BY + general WHERE", ordered, o.Rows.Count);
+
+                    var j = Q($"SELECT a.SECVAL, COUNT(b.ID) AS c FROM '{DbPath}' a LEFT JOIN '{DbPath}' b ON b.SECVAL = a.SECVAL GROUP BY a.SECVAL ORDER BY a.SECVAL");
+                    Check("self LEFT JOIN + GROUP BY", j.Rows.Count == rows.Select(r => Convert.ToInt32(r[1])).Distinct().Count(), j.Rows.Count);
+                }
+                return ok;
             }
             catch (Exception ex)
             {

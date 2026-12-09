@@ -25,6 +25,11 @@ namespace ParadoxTest
         {
 
             int legacyTestRowCount;
+            if (args != null && args.Length > 0 && args[0] == "sqlenginetest")
+            {
+                SqlEngineTest.Run();
+                return;
+            }
             if (args != null && args.Length > 0 && args[0] == "writeindextest")
             {
                 int witRounds = 5;
