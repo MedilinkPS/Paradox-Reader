@@ -272,6 +272,7 @@ namespace ParadoxReader
                 if (yg == null) continue;
                 xg.Companion = yg;
                 yg.ManagedByCompanion = true;
+                yg.CompanionOwner = xg;
             }
 
             // The legacy BDE writer never updates non-maintained indexes (or their .Yxx companion);

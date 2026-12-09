@@ -35,6 +35,8 @@ namespace ParadoxReader
         /// </summary>
         public int[] FieldIndices => indexFile.FieldIndices;
 
+        internal SecondaryIndexFile IndexFile => indexFile;
+
         /// <summary>True if this index is unique (duplicate keys are rejected).</summary>
         public bool IsUnique => indexFile.IsUnique;
 

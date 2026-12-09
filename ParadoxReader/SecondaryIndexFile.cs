@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace ParadoxReader
@@ -75,7 +76,7 @@ namespace ParadoxReader
         /// <see cref="ParadoxCondition.Compare"/>'s IndexFieldIndex for use
         /// with <see cref="Enumerate"/>.
         /// </summary>
-        public int[] FieldIndices => fieldIndices;
+        public int[] FieldIndices => CompanionOwner != null ? CompanionOwner.FieldIndices : fieldIndices;
 
         private int indexedFieldCount;
 
@@ -321,6 +322,15 @@ namespace ParadoxReader
         /// <param name="table">The parent .DB table file, used to read the data blocks referenced by leaf entries.</param>
         public IEnumerable<ParadoxReader.ParadoxRecord> Enumerate(ParadoxCondition condition, ParadoxFile table)
         {
+            // A Ygn/Ynn companion only summarises its flat Xgn/Xnn (one entry per block), so it can't be
+            // searched by itself; route lookups through the owning flat index.
+            if (CompanionOwner != null)
+            {
+                foreach (var rec in CompanionOwner.Enumerate(condition, table))
+                    yield return rec;
+                yield break;
+            }
+
             ThrowIfOutOfDate();
 
             if (indexFile.stream.Length <= indexFile.headerSize) yield break;
@@ -412,7 +422,7 @@ namespace ParadoxReader
                         else
                             nextRec = upperBoundRec;
 
-                        bool possible = condition.IsIndexPossible(indexRec, nextRec);
+                        bool possible = condition.IsIndexPossible(indexRec, nextRec, !IsCaseSensitive);
                         if (!possible) continue;
 
                         // BDE Xgn files are flat sorted tables with one row per parent
@@ -422,7 +432,7 @@ namespace ParadoxReader
                         if (pointerSize < 6 && table is ParadoxTableFile parent && parent.PrimaryKeyIndex != null
                             && parent.primaryKeyFields > 0 && fieldIndices.Length >= parent.primaryKeyFields)
                         {
-                            if (!condition.IsIndexPossible(indexRec, indexRec)) continue;
+                            if (!condition.IsIndexPossible(indexRec, indexRec, !IsCaseSensitive)) continue;
                             foreach (var rec in LookupByPrimaryKey(parent, indexRec))
                                 if (condition.IsDataOk(rec)) yield return rec;
                             continue;
@@ -473,7 +483,7 @@ namespace ParadoxReader
                         else
                             nextRec = upperBoundRec;
 
-                        bool possible = condition.IsIndexPossible(indexRec, nextRec);
+                        bool possible = condition.IsIndexPossible(indexRec, nextRec, !IsCaseSensitive);
                         if (!possible) continue;
 
                         foreach (var rec in EnumerateNode(ReadBlock(entry.BlockNumber), condition, table, nextRec, depth + 1))
@@ -533,6 +543,28 @@ namespace ParadoxReader
                     int next = hdr[0] | (hdr[1] << 8);
                     if (next == 2) return 1;
                     if (next == 1) return 0;
+
+                    // Appends can leave the first block chaining to a later block (e.g. 1->3->2), so
+                    // walk the whole chain under each base and keep the one that stays in range.
+                    long blockCount = (indexFile.stream.Length - indexFile.headerSize) / blockSize;
+                    bool ChainValid(int candidateBase)
+                    {
+                        var seen = new HashSet<int>();
+                        int bn = candidateBase;
+                        do
+                        {
+                            long phys = bn - candidateBase;
+                            if (phys < 0 || phys >= blockCount || !seen.Add(bn)) return false;
+                            indexFile.stream.Position = indexFile.headerSize + phys * blockSize;
+                            if (indexFile.stream.Read(hdr, 0, 2) != 2) return false;
+                            bn = hdr[0] | (hdr[1] << 8);
+                        } while (bn != 0);
+                        return seen.Count == blockCount;
+                    }
+                    bool valid1 = ChainValid(1), valid0 = ChainValid(0);
+                    indexFile.stream.Position = savedPos;
+                    if (valid1 && !valid0) return 1;
+                    if (valid0 && !valid1) return 0;
                 }
             }
 
@@ -572,6 +604,33 @@ namespace ParadoxReader
                 for (int k = 0; k < pkCount && match; k++)
                     match = ParadoxCondition.Compare.CompareValues(rec.DataValues[k], pkValues[k]) == 0;
                 if (match) yield return rec;
+            }
+        }
+
+        /// <summary>Diagnostic: describes every block reachable from the root (entries, keys, pointers, chain).</summary>
+        internal IEnumerable<string> DumpTree()
+        {
+            yield return $"type={indexFile.FileType} pointerSize={pointerSize} keyDataSize={keyDataSize} entrySize={entrySize} blockBase={blockBase} root={RootBlockNumber} rawRoot={indexFile.pxRootBlockId} records={indexFile.RecordCount} levels={indexFile.pxLevelCount} fileBlocks={indexFile.fileBlocks} flat={IsFlatFormatType}";
+            if (indexFile.stream.Length <= indexFile.headerSize) yield break;
+            var queue = new Queue<(ushort, int)>();
+            var seen = new HashSet<ushort>();
+            queue.Enqueue((RootBlockNumber, 0));
+            while (queue.Count > 0)
+            {
+                var (bn, depth) = queue.Dequeue();
+                if (!seen.Add(bn) || !IsValidIndexBlockNumber(bn)) continue;
+                var b = ReadBlock(bn);
+                bool leaf = IsLeafNode(b);
+                yield return $"block {bn} depth {depth} leaf={leaf} left/chain={b.LeftChildBlockNumber} entries={b.Entries.Count}";
+                foreach (var e in b.Entries)
+                {
+                    string vals;
+                    try { vals = string.Join(" | ", KeySerializer.Deserialize(e.KeyData, indexedFields).Select(v => v == null ? "<null>" : v.ToString())); }
+                    catch (Exception ex) { vals = "ERR " + ex.Message; }
+                    yield return $"   ptr={e.BlockNumber} rc={e.RecordCount} key={BitConverter.ToString(e.KeyData)} => {vals}";
+                    if (!leaf) queue.Enqueue((e.BlockNumber, depth + 1));
+                }
+                if (b.LeftChildBlockNumber != 0) queue.Enqueue((b.LeftChildBlockNumber, depth));
             }
         }
 
@@ -692,6 +751,9 @@ namespace ParadoxReader
 
         /// <summary>True for a Ygn whose contents are derived from its Xgn's block chain.</summary>
         internal bool ManagedByCompanion { get; set; }
+
+        /// <summary>For a companion Ygn/Ynn, the flat Xgn/Xnn that owns it (the actual searchable index).</summary>
+        internal SecondaryIndexFile CompanionOwner { get; set; }
 
         private class FlatBlock
         {

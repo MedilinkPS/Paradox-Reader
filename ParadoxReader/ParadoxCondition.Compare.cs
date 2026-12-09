@@ -1,4 +1,4 @@
-﻿namespace ParadoxReader
+namespace ParadoxReader
 {
     public partial class ParadoxCondition
     {
@@ -35,6 +35,12 @@
 
             public override bool IsIndexPossible(ParadoxReader.ParadoxRecord indexRec, ParadoxReader.ParadoxRecord nextRec)
             {
+                return IsIndexPossible(indexRec, nextRec, false);
+            }
+
+            internal override bool IsIndexPossible(ParadoxReader.ParadoxRecord indexRec, ParadoxReader.ParadoxRecord nextRec, bool ignoreCase)
+            {
+                var value = ignoreCase && this.Value is string s ? s.ToUpperInvariant() : this.Value;
                 // indexRec/nextRec here represent a synthesized record built directly
                 // from an index leaf entry's key data (see SecondaryIndexFile.Enumerate
                 // and ParadoxPrimaryKey.Enumerate). For secondary indexes, the composed
@@ -44,12 +50,12 @@
                 // own coordinate system. For the primary index, IndexFieldIndex is
                 // conventionally the same as DataFieldIndex.
                 var val1 = indexRec.DataValues[this.IndexFieldIndex];
-                var comp1 = CompareValues(val1, this.Value);
+                var comp1 = CompareValues(ignoreCase && val1 is string s1 ? s1.ToUpperInvariant() : val1, value);
                 int comp2;
                 if (nextRec != null)
                 {
                     var val2 = nextRec.DataValues[this.IndexFieldIndex];
-                    comp2 = CompareValues(val2, this.Value);
+                    comp2 = CompareValues(ignoreCase && val2 is string s2 ? s2.ToUpperInvariant() : val2, value);
                 }
                 else
                 {

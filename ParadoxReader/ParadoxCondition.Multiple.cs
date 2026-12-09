@@ -23,6 +23,11 @@ namespace ParadoxReader
                 return this.Test(c => c.IsIndexPossible(indexRec, nextRec));
             }
 
+            internal override bool IsIndexPossible(ParadoxReader.ParadoxRecord indexRec, ParadoxReader.ParadoxRecord nextRec, bool ignoreCase)
+            {
+                return this.Test(c => c.IsIndexPossible(indexRec, nextRec, ignoreCase));
+            }
+
             protected abstract bool Test(Predicate<ParadoxCondition> test);
         }
     }
