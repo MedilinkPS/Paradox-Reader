@@ -28,7 +28,9 @@ namespace ParadoxDesktop
                 if (string.Equals(ext, ".db", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(ext, ".sql", StringComparison.OrdinalIgnoreCase))
                 {
-                    mainForm.Load += (s, e) => mainForm.OpenPath(args[0]);
+                    // Shown (not Load) so the main window is visible before the
+                    // open-progress dialog appears over it.
+                    mainForm.Shown += (s, e) => mainForm.OpenPath(System.IO.Path.GetFullPath(args[0]));
                 }
             }
 

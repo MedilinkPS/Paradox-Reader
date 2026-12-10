@@ -19,11 +19,57 @@ namespace ParadoxDesktop
     /// </summary>
     public partial class ParadoxDesktopMainForm : Form
     {
+        private readonly ToolStripMenuItem folderMenuItem;
+
         public ParadoxDesktopMainForm()
         {
             InitializeComponent();
 
+            folderMenuItem = new ToolStripMenuItem
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                ToolTipText = "Current folder - bare table names in SQL are resolved here. Click to change.",
+            };
+            folderMenuItem.Click += (s, e) => BrowseForFolder();
+            menuStrip.Items.Add(folderMenuItem);
+            menuStrip.ShowItemToolTips = true;
+            SetCurrentFolder(Directory.GetCurrentDirectory());
+
             UpdateToolbarVisibility(false, false, false, false);
+        }
+
+        // ----------------------------------------------------------------
+        // Current folder: shown in the title bar and (clickable) at the
+        // right of the menu bar. Used as the default folder for Open and as
+        // the base directory for bare table names in SQL scripts.
+        // ----------------------------------------------------------------
+
+        public string CurrentFolder { get; private set; }
+
+        internal void SetCurrentFolder(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
+
+            CurrentFolder = Path.GetFullPath(folder);
+            try { Directory.SetCurrentDirectory(CurrentFolder); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+
+            openFileDialog.InitialDirectory = CurrentFolder;
+            folderMenuItem.Text = "Folder: " + CurrentFolder;
+            Text = "Paradox Desktop - " + CurrentFolder;
+        }
+
+        private void BrowseForFolder()
+        {
+            using (var dlg = new FolderBrowserDialog
+            {
+                Description = "Select the current folder (used for opening files and resolving table names in SQL).",
+                SelectedPath = CurrentFolder,
+                ShowNewFolderButton = false,
+            })
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                    SetCurrentFolder(dlg.SelectedPath);
+            }
         }
 
         private TableEditorForm ActiveTableEditor => ActiveMdiChild as TableEditorForm;
@@ -194,9 +240,31 @@ namespace ParadoxDesktop
 
         internal void OpenTable(string dbFilePath)
         {
+            ParadoxTableFile opened = null;
+            bool cancelled;
+            Exception error;
+
+            var cursor = BusyProgressForm.Run(this, "Opening " + Path.GetFileName(dbFilePath), "Opening table...",
+                (progress, cancellationToken) =>
+                {
+                    opened = new ParadoxTableFile(dbFilePath);
+                    return new RowCursor(opened, progress, cancellationToken);
+                }, out cancelled, out error);
+
+            if (cancelled || error != null || cursor == null)
+            {
+                opened?.Dispose();
+                if (error != null)
+                    MessageBox.Show(this, "Failed to open table:\r\n" + error.Message, "Open",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            SetCurrentFolder(Path.GetDirectoryName(Path.GetFullPath(dbFilePath)));
+
             try
             {
-                var editor = new TableEditorForm(dbFilePath)
+                var editor = new TableEditorForm(opened, cursor)
                 {
                     MdiParent = this
                 };
@@ -204,6 +272,7 @@ namespace ParadoxDesktop
             }
             catch (Exception ex)
             {
+                opened.Dispose();
                 MessageBox.Show(this, "Failed to open table:\r\n" + ex.Message, "Open",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -432,20 +501,12 @@ namespace ParadoxDesktop
 
         /// <summary>
         /// Resolves the base directory used to look up bare table names
-        /// referenced in a SQL script: the directory of the first open
-        /// <see cref="TableEditorForm"/>, if any, else the current working
-        /// directory.
+        /// referenced in a SQL script: the current folder shown in the
+        /// title/menu bar.
         /// </summary>
         private string ResolveSqlBaseDirectory()
         {
-            foreach (Form child in MdiChildren)
-            {
-                var tableEditor = child as TableEditorForm;
-                if (tableEditor?.TableFilePath != null)
-                    return Path.GetDirectoryName(tableEditor.TableFilePath);
-            }
-
-            return Directory.GetCurrentDirectory();
+            return CurrentFolder ?? Directory.GetCurrentDirectory();
         }
 
         // ----------------------------------------------------------------

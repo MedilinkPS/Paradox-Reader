@@ -36,6 +36,17 @@ namespace ParadoxDesktop
         public bool EditModeEnabled => editModeEnabled;
 
         public TableEditorForm(string dbFilePath)
+            : this(new ParadoxTableFile(dbFilePath), null)
+        {
+        }
+
+        /// <summary>
+        /// Creates the editor over an already-opened table and (optionally) an
+        /// already-built <see cref="RowCursor"/>, so the slow parts of opening a
+        /// large table can be done in the background behind a progress dialog.
+        /// Takes ownership of <paramref name="openedTable"/>.
+        /// </summary>
+        internal TableEditorForm(ParadoxTableFile openedTable, RowCursor preloadedCursor)
         {
             InitializeComponent();
             dataGridView.AutoGenerateColumns = false;
@@ -43,17 +54,17 @@ namespace ParadoxDesktop
             dataGridView.CellValueNeeded += dataGridView_CellValueNeeded;
             dataGridView.CellValuePushed += dataGridView_CellValuePushed;
             dataGridView.CurrentCellDirtyStateChanged += dataGridView_CurrentCellDirtyStateChanged;
-            LoadTable(dbFilePath);
+            LoadTable(openedTable, preloadedCursor);
         }
 
         // ----------------------------------------------------------------
         // Loading
         // ----------------------------------------------------------------
 
-        private void LoadTable(string dbFilePath)
+        private void LoadTable(ParadoxTableFile openedTable, RowCursor preloadedCursor)
         {
-            table = new ParadoxTableFile(dbFilePath);
-            Text = Path.GetFileNameWithoutExtension(dbFilePath);
+            table = openedTable;
+            Text = Path.GetFileNameWithoutExtension(table.FilePath);
 
             if (table.IndexOutOfDate)
             {
@@ -72,11 +83,11 @@ namespace ParadoxDesktop
                 }
             }
 
-            SetupGrid();
+            SetupGrid(preloadedCursor);
         }
 
         /// <summary>
-        /// (Re)builds the grid's column list and row cursor from the current
+        /// (Re)builds the grid's
         /// state of <see cref="table"/>. Called on initial load and whenever
         /// the underlying block layout changes (rebuild, insert, delete).
         /// This is cheap even for very large tables: it only scans block
@@ -84,7 +95,7 @@ namespace ParadoxDesktop
         /// decoding happens until the grid actually asks for a specific
         /// visible cell via <see cref="dataGridView_CellValueNeeded"/>.
         /// </summary>
-        private void SetupGrid()
+        private void SetupGrid(RowCursor preloadedCursor = null)
         {
             dataGridView.RowCount = 0;
             dataGridView.Columns.Clear();
@@ -102,7 +113,7 @@ namespace ParadoxDesktop
                 dataGridView.Columns.Add(column);
             }
 
-            rowCursor = new RowCursor(table);
+            rowCursor = preloadedCursor ?? new RowCursor(table);
 
             // Setting RowCount directly with RowHeadersWidthSizeMode set to
             // AutoSizeToAllHeaders makes WinForms re-measure every existing

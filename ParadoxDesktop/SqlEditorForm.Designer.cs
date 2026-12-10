@@ -73,7 +73,7 @@ namespace ParadoxDesktop
             this.resultsGridView.Location = new System.Drawing.Point(0, 0);
             this.resultsGridView.Name = "resultsGridView";
             this.resultsGridView.ReadOnly = true;
-            this.resultsGridView.RowHeadersWidthSizeMode = System.Windows.Forms.DataGridViewRowHeadersWidthSizeMode.AutoSizeToAllHeaders;
+            this.resultsGridView.RowHeadersWidthSizeMode = System.Windows.Forms.DataGridViewRowHeadersWidthSizeMode.EnableResizing;
             this.resultsGridView.Size = new System.Drawing.Size(700, 246);
             this.resultsGridView.TabIndex = 0;
             //

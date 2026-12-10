@@ -46,9 +46,15 @@ namespace ParadoxDesktop
         public int TotalRows => totalRows;
 
         public RowCursor(ParadoxTableFile table)
+            : this(table, null, System.Threading.CancellationToken.None)
+        {
+        }
+
+        /// <summary>Builds the row map, reporting block-scan progress and honouring cancellation.</summary>
+        internal RowCursor(ParadoxTableFile table, BusyProgress progress, System.Threading.CancellationToken cancellationToken)
         {
             this.table = table;
-            Refresh();
+            Refresh(progress, cancellationToken);
         }
 
         /// <summary>
@@ -58,13 +64,26 @@ namespace ParadoxDesktop
         /// </summary>
         public void Refresh()
         {
+            Refresh(null, System.Threading.CancellationToken.None);
+        }
+
+        private void Refresh(BusyProgress progress, System.Threading.CancellationToken cancellationToken)
+        {
             blockCache.Clear();
             blockCacheOrder.Clear();
 
             blockRanges = new List<BlockRange>();
             int row = 0;
+            int blockTotal = table.fileBlocks;
             for (ushort blockNumber = 0; blockNumber < table.fileBlocks; blockNumber++)
             {
+                if ((blockNumber & 0x3F) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    progress?.Report(blockTotal > 0 ? blockNumber * 100 / blockTotal : 0,
+                        string.Format("Scanning block {0:N0} of {1:N0} ({2:N0} records)...", blockNumber, blockTotal, row));
+                }
+
                 var block = table.GetBlock(blockNumber);
                 int count = block.RecordCount;
                 if (count <= 0) continue;

@@ -104,42 +104,53 @@ namespace ParadoxDesktop
 
             if (connection == null)
                 connection = new ParadoxConnection();
-            connection.ConnectionString = baseDirectory ?? Directory.GetCurrentDirectory();
+            string newBase = baseDirectory ?? Directory.GetCurrentDirectory();
+            if (connection.State == ConnectionState.Open &&
+                !string.Equals(connection.ConnectionString, newBase, StringComparison.OrdinalIgnoreCase))
+                connection.Close();
+            connection.ConnectionString = newBase;
 
             try
             {
                 if (connection.State != ConnectionState.Open)
                     connection.Open();
 
-                int totalAffected = 0;
-                int selectCount = 0;
-                DataTable lastResultTable = null;
+                bool cancelled;
+                Exception error;
+                var outcome = BusyProgressForm.Run(this, "Running SQL", "Running query...",
+                    (progress, cancellationToken) => ExecuteStatements(statements, progress, cancellationToken),
+                    out cancelled, out error);
 
-                foreach (var statement in statements)
+                if (cancelled)
                 {
-                    using (var cmd = (ParadoxCommand)connection.CreateCommand())
-                    {
-                        cmd.CommandText = statement;
-
-                        if (IsSelect(statement))
-                        {
-                            using (var reader = cmd.ExecuteReader())
-                            {
-                                lastResultTable = new DataTable();
-                                lastResultTable.Load(reader);
-                            }
-                            selectCount++;
-                        }
-                        else
-                        {
-                            totalAffected += cmd.ExecuteNonQuery();
-                        }
-                    }
+                    statusLabel.Text = "Run cancelled.";
+                    return;
                 }
+                if (error != null) throw error;
+
+                int totalAffected = outcome.Item1;
+                DataTable lastResultTable = outcome.Item2;
 
                 if (lastResultTable != null)
                 {
-                    resultsGridView.DataSource = lastResultTable;
+                    var oldHeaderMode = resultsGridView.RowHeadersWidthSizeMode;
+                    var oldColumnsMode = resultsGridView.AutoSizeColumnsMode;
+                    var oldRowsMode = resultsGridView.AutoSizeRowsMode;
+                    resultsGridView.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.EnableResizing;
+                    resultsGridView.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+                    resultsGridView.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+                    resultsGridView.SuspendLayout();
+                    try
+                    {
+                        resultsGridView.DataSource = lastResultTable;
+                    }
+                    finally
+                    {
+                        resultsGridView.ResumeLayout();
+                        resultsGridView.AutoSizeRowsMode = oldRowsMode;
+                        resultsGridView.AutoSizeColumnsMode = oldColumnsMode;
+                        resultsGridView.RowHeadersWidthSizeMode = oldHeaderMode;
+                    }
                     statusLabel.Text = string.Format("{0} statement(s) executed. Last SELECT returned {1} row(s).",
                         statements.Count, lastResultTable.Rows.Count);
                 }
@@ -155,6 +166,68 @@ namespace ParadoxDesktop
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 statusLabel.Text = "Run failed: " + ex.Message;
             }
+        }
+
+        /// <summary>
+        /// Executes the statements on a background thread (called via <see cref="BusyProgressForm"/>).
+        /// Progress is indeterminate; cancellation is checked between statements and while
+        /// reading SELECT results. Returns (rows affected, last SELECT's results).
+        /// </summary>
+        private Tuple<int, DataTable> ExecuteStatements(System.Collections.Generic.List<string> statements,
+            BusyProgress progress, System.Threading.CancellationToken cancellationToken)
+        {
+            int totalAffected = 0;
+            DataTable lastResultTable = null;
+
+            for (int i = 0; i < statements.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string statement = statements[i];
+                string prefix = statements.Count > 1 ? string.Format("Statement {0} of {1}: ", i + 1, statements.Count) : "";
+                progress.Report(-1, prefix + "running...");
+
+                using (var cmd = (ParadoxCommand)connection.CreateCommand())
+                {
+                    cmd.CommandText = statement;
+
+                    if (IsSelect(statement))
+                    {
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            var result = new DataTable();
+                            for (int c = 0; c < reader.FieldCount; c++)
+                            {
+                                string name = reader.GetName(c);
+                                string unique = name;
+                                for (int n = 1; result.Columns.Contains(unique); n++) unique = name + "_" + n;
+                                result.Columns.Add(unique, reader.GetFieldType(c) ?? typeof(object));
+                            }
+
+                            var values = new object[reader.FieldCount];
+                            int rows = 0;
+                            result.BeginLoadData();
+                            while (reader.Read())
+                            {
+                                reader.GetValues(values);
+                                result.Rows.Add(values);
+                                if ((++rows & 0xFF) == 0)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    progress.Report(-1, prefix + string.Format("{0:N0} row(s) read...", rows));
+                                }
+                            }
+                            result.EndLoadData();
+                            lastResultTable = result;
+                        }
+                    }
+                    else
+                    {
+                        totalAffected += cmd.ExecuteNonQuery();
+                    }
+                }
+            }
+
+            return Tuple.Create(totalAffected, lastResultTable);
         }
 
         /// <summary>Splits a SQL script into individual statements on ';' terminators, ignoring blank entries.</summary>
